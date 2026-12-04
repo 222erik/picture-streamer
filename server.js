@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
@@ -7,6 +7,7 @@ import multipart from "@fastify/multipart";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const IMAGES_DIR = path.join(__dirname, "images");
+const INDEX_PATH = path.join(__dirname, "frontend", "index.html");
 const ALLOWED_TYPES = new Set(["image/png", "image/jpeg"]);
 const ALLOWED_EXTS = new Set([".png", ".jpg", ".jpeg"]);
 
@@ -30,6 +31,11 @@ function isImageName(name) {
 function contentType(name) {
   return path.extname(name).toLowerCase() === ".png" ? "image/png" : "image/jpeg";
 }
+
+app.get("/", async (_request, reply) => {
+  const html = await readFile(INDEX_PATH);
+  return reply.type("text/html").send(html);
+});
 
 app.post("/upload", async (request, reply) => {
   const file = await request.file();
