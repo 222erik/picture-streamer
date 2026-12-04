@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
@@ -19,17 +19,56 @@ await app.register(multipart, {
   limits: { fileSize: 50 * 1024 * 1024 },
 });
 
-function safeName(filename) {
-  const name = path.basename(filename ?? "image").replace(/[^a-zA-Z0-9._-]/g, "_");
-  return name || "image";
+function safeSegment(segment) {
+  const cleaned = segment.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "");
+  if (!cleaned || cleaned === "." || cleaned === "..") return null;
+  return cleaned;
 }
 
-function isImageName(name) {
-  return ALLOWED_EXTS.has(path.extname(name).toLowerCase());
+// Relative path inside images/. Rejects absolute paths and "..".
+function safeRel(input) {
+  if (typeof input !== "string" || !input.trim()) return null;
+  const normalized = path.posix.normalize(input.replaceAll("\\", "/"));
+  if (path.posix.isAbsolute(normalized) || normalized.startsWith("../") || normalized === "..") {
+    return null;
+  }
+  const segments = normalized.split("/").filter(Boolean);
+  if (!segments.length) return null;
+  const safe = [];
+  for (const segment of segments) {
+    const cleaned = safeSegment(segment);
+    if (!cleaned) return null;
+    safe.push(cleaned);
+  }
+  return safe.join("/");
 }
 
-function contentType(name) {
-  return path.extname(name).toLowerCase() === ".png" ? "image/png" : "image/jpeg";
+function isImageName(rel) {
+  return ALLOWED_EXTS.has(path.posix.extname(rel).toLowerCase());
+}
+
+function contentType(rel) {
+  return path.posix.extname(rel).toLowerCase() === ".png" ? "image/png" : "image/jpeg";
+}
+
+function insideImages(rel) {
+  const resolved = path.resolve(IMAGES_DIR, rel);
+  const root = path.resolve(IMAGES_DIR);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) return null;
+  return resolved;
+}
+
+async function walk(dir, prefix = "") {
+  const found = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      found.push(...(await walk(path.join(dir, entry.name), rel)));
+    } else if (entry.isFile() && isImageName(rel)) {
+      found.push(rel);
+    }
+  }
+  return found;
 }
 
 app.get("/", async (_request, reply) => {
@@ -38,38 +77,84 @@ app.get("/", async (_request, reply) => {
 });
 
 app.post("/upload", async (request, reply) => {
-  const file = await request.file();
+  const saved = [];
 
-  if (!file) {
+  for await (const part of request.parts()) {
+    if (part.type !== "file") continue;
+
+    if (!ALLOWED_TYPES.has(part.mimetype)) {
+      part.file.resume();
+      return reply.code(400).send({ error: "Only PNG and JPEG are allowed" });
+    }
+
+    const raw = typeof part.fields.path?.value === "string" ? part.fields.path.value : part.filename;
+    const rel = safeRel(raw);
+    if (!rel || !isImageName(rel)) {
+      part.file.resume();
+      return reply.code(400).send({ error: "Path must end in .png, .jpg, or .jpeg" });
+    }
+
+    const dest = insideImages(rel);
+    if (!dest) {
+      part.file.resume();
+      return reply.code(400).send({ error: "Invalid path" });
+    }
+
+    await mkdir(path.dirname(dest), { recursive: true });
+    await writeFile(dest, await part.toBuffer());
+    saved.push(rel);
+  }
+
+  if (!saved.length) {
     return reply.code(400).send({ error: "No file provided" });
   }
 
-  if (!ALLOWED_TYPES.has(file.mimetype)) {
-    return reply.code(400).send({ error: "Only PNG and JPEG are allowed" });
+  return { images: saved };
+});
+
+app.post("/rename", async (request, reply) => {
+  const body = request.body ?? {};
+  const from = safeRel(body.from);
+  const to = safeRel(body.to);
+
+  if (!from || !to || !isImageName(from) || !isImageName(to)) {
+    return reply.code(400).send({ error: "Both paths must be PNG or JPEG files" });
   }
 
-  const name = safeName(file.filename);
-  if (!isImageName(name)) {
-    return reply.code(400).send({ error: "Filename must end in .png, .jpg, or .jpeg" });
+  const source = insideImages(from);
+  const dest = insideImages(to);
+  if (!source || !dest) {
+    return reply.code(400).send({ error: "Invalid path" });
   }
 
-  await writeFile(path.join(IMAGES_DIR, name), await file.toBuffer());
-  return { name };
+  try {
+    const info = await stat(source);
+    if (!info.isFile()) throw new Error("not a file");
+  } catch {
+    return reply.code(404).send({ error: "Not found" });
+  }
+
+  await mkdir(path.dirname(dest), { recursive: true });
+  await rename(source, dest);
+  return { name: to };
 });
 
 app.get("/list", async () => {
-  const names = (await readdir(IMAGES_DIR)).filter(isImageName).sort();
-  return { images: names };
+  const images = (await walk(IMAGES_DIR)).sort();
+  return { images };
 });
 
-app.get("/fetch/:photoID", async (request, reply) => {
-  const name = path.basename(request.params.photoID);
+app.get("/fetch/*", async (request, reply) => {
+  const rel = safeRel(request.params["*"]);
 
-  if (!isImageName(name)) {
+  if (!rel || !isImageName(rel)) {
     return reply.code(400).send({ error: "Not an image" });
   }
 
-  const filePath = path.join(IMAGES_DIR, name);
+  const filePath = insideImages(rel);
+  if (!filePath) {
+    return reply.code(400).send({ error: "Invalid path" });
+  }
 
   try {
     await stat(filePath);
@@ -77,7 +162,7 @@ app.get("/fetch/:photoID", async (request, reply) => {
     return reply.code(404).send({ error: "Not found" });
   }
 
-  return reply.type(contentType(name)).send(createReadStream(filePath));
+  return reply.type(contentType(rel)).send(createReadStream(filePath));
 });
 
 const port = Number(process.env.PORT) || 3000;

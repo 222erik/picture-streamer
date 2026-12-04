@@ -33,6 +33,8 @@
 
     h1 { margin: 0; font-size: 1.1rem; font-weight: 600; }
 
+    .actions { display: flex; gap: 0.5rem; }
+
     button, .upload {
       font: inherit;
       color: var(--fg);
@@ -55,11 +57,13 @@
     #grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-      gap: 0.6rem;
+      gap: 0.8rem;
       padding: 1rem 1.25rem 2rem;
     }
 
-    #grid button {
+    .card { min-width: 0; }
+
+    .card .thumb {
       display: block;
       width: 100%;
       padding: 0;
@@ -69,11 +73,46 @@
       overflow: hidden;
     }
 
-    #grid img {
+    .card img {
       width: 100%;
       height: 100%;
       object-fit: cover;
       display: block;
+    }
+
+    .name {
+      margin: 0.35rem 0 0;
+      font-size: 0.8rem;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .name button {
+      display: block;
+      width: 100%;
+      padding: 0.15rem 0.2rem;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .name button:hover { color: var(--fg); background: transparent; }
+
+    .name input {
+      width: 100%;
+      font: inherit;
+      font-size: 0.8rem;
+      color: var(--fg);
+      background: #1b1b1b;
+      border: 1px solid #444;
+      border-radius: 4px;
+      padding: 0.15rem 0.3rem;
     }
 
     #empty {
@@ -128,10 +167,16 @@
 <body>
   <header>
     <h1>Pictures</h1>
-    <label class="upload">
-      Upload
-      <input id="file" type="file" accept="image/png,image/jpeg" multiple hidden>
-    </label>
+    <div class="actions">
+      <label class="upload">
+        Upload
+        <input id="file" type="file" accept="image/png,image/jpeg" multiple hidden>
+      </label>
+      <label class="upload">
+        Upload folder
+        <input id="folder" type="file" webkitdirectory multiple hidden>
+      </label>
+    </div>
   </header>
   <p id="status"></p>
   <p id="empty">No pictures yet.</p>
@@ -153,12 +198,17 @@
     const photo = document.querySelector("#photo");
     const caption = document.querySelector("#caption");
     const fileInput = document.querySelector("#file");
+    const folderInput = document.querySelector("#folder");
 
     let images = [];
     let index = 0;
 
     function src(name) {
-      return "/fetch/" + encodeURIComponent(name);
+      return "/fetch/" + name.split("/").map(encodeURIComponent).join("/");
+    }
+
+    function baseName(name) {
+      return name.slice(name.lastIndexOf("/") + 1);
     }
 
     function preload(i) {
@@ -182,6 +232,51 @@
       photo.removeAttribute("src");
     }
 
+    function startRename(name, label) {
+      const input = document.createElement("input");
+      input.value = baseName(name);
+      input.setAttribute("aria-label", "New name");
+      label.replaceChildren(input);
+      input.focus();
+      input.select();
+
+      let done = false;
+      async function commit() {
+        if (done) return;
+        done = true;
+        const nextFile = input.value.trim();
+        const dir = name.includes("/") ? name.slice(0, name.lastIndexOf("/") + 1) : "";
+        const next = dir + nextFile;
+        if (!nextFile || next === name) {
+          await load();
+          return;
+        }
+        status.textContent = "Renaming…";
+        const response = await fetch("/rename", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ from: name, to: next }),
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          status.textContent = data.error || "Rename failed";
+          await load();
+          return;
+        }
+        status.textContent = "";
+        await load();
+      }
+
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") commit();
+        if (event.key === "Escape") {
+          done = true;
+          load();
+        }
+      });
+      input.addEventListener("blur", commit);
+    }
+
     async function load() {
       status.textContent = "";
       const response = await fetch("/list");
@@ -191,24 +286,43 @@
       empty.style.display = images.length ? "none" : "block";
 
       images.forEach((name, i) => {
+        const card = document.createElement("div");
+        card.className = "card";
+
         const button = document.createElement("button");
         button.type = "button";
+        button.className = "thumb";
         const img = document.createElement("img");
         img.src = src(name);
         img.alt = name;
         button.append(img);
         button.addEventListener("click", () => show(i));
-        grid.append(button);
+
+        const label = document.createElement("p");
+        label.className = "name";
+        const rename = document.createElement("button");
+        rename.type = "button";
+        rename.textContent = name;
+        rename.title = "Rename " + name;
+        rename.addEventListener("click", () => startRename(name, label));
+        label.append(rename);
+
+        card.append(button, label);
+        grid.append(card);
       });
     }
 
-    fileInput.addEventListener("change", async () => {
-      const files = [...fileInput.files];
-      fileInput.value = "";
+    async function upload(files, pathOf) {
       for (const file of files) {
-        status.textContent = "Uploading " + file.name + "…";
+        const rel = pathOf(file);
+        if (!/\.(png|jpe?g)$/i.test(rel)) {
+          status.textContent = "Skipped " + rel;
+          continue;
+        }
+        status.textContent = "Uploading " + rel + "…";
         const body = new FormData();
-        body.append("file", file);
+        body.append("path", rel);
+        body.append("file", file, rel.split("/").pop());
         const response = await fetch("/upload", { method: "POST", body });
         if (!response.ok) {
           const data = await response.json().catch(() => ({}));
@@ -218,6 +332,18 @@
       }
       status.textContent = "";
       await load();
+    }
+
+    fileInput.addEventListener("change", async () => {
+      const files = [...fileInput.files];
+      fileInput.value = "";
+      await upload(files, (file) => file.name);
+    });
+
+    folderInput.addEventListener("change", async () => {
+      const files = [...folderInput.files];
+      folderInput.value = "";
+      await upload(files, (file) => file.webkitRelativePath || file.name);
     });
 
     document.querySelector("#close").addEventListener("click", close);
@@ -230,6 +356,7 @@
 
     document.addEventListener("keydown", (event) => {
       if (!viewer.classList.contains("open")) return;
+      if (event.target.matches("input")) return;
       if (event.key === "Escape") close();
       if (event.key === "ArrowLeft") show(index - 1);
       if (event.key === "ArrowRight") show(index + 1);
