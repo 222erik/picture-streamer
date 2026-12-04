@@ -18,6 +18,7 @@ All image paths are relative to `images/` and may contain `/` (for example `foo/
 
 - `POST /upload` is multipart. Each file needs a `file` part plus a `path` field holding its relative path; when `path` is absent the filename is used. Sending `path=foo/bar.png` stores `images/foo/bar.png`. PNG and JPEG only, 50 MB per file. Segments are sanitized and `..`/absolute paths are rejected; a colliding path overwrites. Response is `{ images: string[] }`.
 - `POST /rename` takes JSON `{ from, to }` (both relative paths) and renames or moves the file. Same overwrite rule. Response is `{ name }`.
+- `POST /rename-folder` takes JSON `{ from, to }` (both relative folder paths) and renames or moves the folder with its contents. Fails if the source is missing or the target is inside the source. Response is `{ name }`.
 - `GET /list` returns `{ images: string[] }` of recursive relative paths, sorted.
 - `GET /fetch/*` streams the file at the nested path.
 - `GET /` sends `frontend/index.html`. Nothing else is served as static files (no `/favicon.ico`).

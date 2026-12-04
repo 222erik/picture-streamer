@@ -54,11 +54,40 @@
       min-height: 1.4em;
     }
 
-    #grid {
+    #sections { padding: 1rem 1.25rem 2rem; }
+
+    .section { margin-top: 1.4rem; }
+
+    .section:first-child { margin-top: 0; }
+
+    .section .head {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      margin: 0 0 0.6rem;
+    }
+
+    .section h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+
+    .section .head input {
+      font: inherit;
+      font-size: 0.95rem;
+      font-weight: 600;
+      color: var(--fg);
+      background: #1b1b1b;
+      border: 1px solid #444;
+      border-radius: 4px;
+      padding: 0.1rem 0.3rem;
+    }
+
+    .section .grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
       gap: 0.8rem;
-      padding: 1rem 1.25rem 2rem;
     }
 
     .card { min-width: 0; }
@@ -81,31 +110,40 @@
     }
 
     .name {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
       margin: 0.35rem 0 0;
       font-size: 0.8rem;
       color: var(--muted);
+      min-width: 0;
+    }
+
+    .name .label {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
 
-    .name button {
-      display: block;
-      width: 100%;
-      padding: 0.15rem 0.2rem;
+    .rename {
+      flex: none;
+      display: grid;
+      place-items: center;
+      padding: 0.15rem;
       border: 0;
+      border-radius: 4px;
       background: transparent;
       color: var(--muted);
-      text-align: left;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      cursor: pointer;
     }
 
-    .name button:hover { color: var(--fg); background: transparent; }
+    .rename:hover { color: var(--fg); background: #222; }
+
+    .rename svg { display: block; width: 14px; height: 14px; }
 
     .name input {
       width: 100%;
+      min-width: 0;
       font: inherit;
       font-size: 0.8rem;
       color: var(--fg);
@@ -168,6 +206,7 @@
   <header>
     <h1>Pictures</h1>
     <div class="actions">
+      <button id="random" type="button">Random</button>
       <label class="upload">
         Upload
         <input id="file" type="file" accept="image/png,image/jpeg" multiple hidden>
@@ -180,7 +219,7 @@
   </header>
   <p id="status"></p>
   <p id="empty">No pictures yet.</p>
-  <div id="grid"></div>
+  <div id="sections"></div>
 
   <div id="viewer">
     <button id="close" type="button">Close</button>
@@ -191,7 +230,7 @@
   </div>
 
   <script>
-    const grid = document.querySelector("#grid");
+    const sections = document.querySelector("#sections");
     const empty = document.querySelector("#empty");
     const status = document.querySelector("#status");
     const viewer = document.querySelector("#viewer");
@@ -203,12 +242,48 @@
     let images = [];
     let index = 0;
 
+    const PENCIL = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>';
+
     function src(name) {
       return "/fetch/" + name.split("/").map(encodeURIComponent).join("/");
     }
 
     function baseName(name) {
       return name.slice(name.lastIndexOf("/") + 1);
+    }
+
+    function fileStem(name) {
+      const file = baseName(name);
+      const dot = file.lastIndexOf(".");
+      return dot > 0 ? file.slice(0, dot) : file;
+    }
+
+    function displayName(name) {
+      const stem = fileStem(name);
+      return stem ? stem[0].toUpperCase() + stem.slice(1) : stem;
+    }
+
+    function folderOf(name) {
+      const slash = name.lastIndexOf("/");
+      return slash === -1 ? "" : name.slice(0, slash);
+    }
+
+    function folderTitle(folder) {
+      return folder
+        .split("/")
+        .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : part))
+        .join(" / ");
+    }
+
+    // Flat list in path order, grouped by subfolder. Root files come first.
+    function grouped(list) {
+      const groups = new Map();
+      list.forEach((name, i) => {
+        const folder = folderOf(name);
+        if (!groups.has(folder)) groups.set(folder, []);
+        groups.get(folder).push({ name, i });
+      });
+      return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
     }
 
     function preload(i) {
@@ -232,9 +307,18 @@
       photo.removeAttribute("src");
     }
 
+    function randomPhoto() {
+      if (!images.length) return;
+      let next = Math.floor(Math.random() * images.length);
+      if (viewer.classList.contains("open") && images.length > 1 && next === index) {
+        next = (next + 1 + Math.floor(Math.random() * (images.length - 1))) % images.length;
+      }
+      show(next);
+    }
+
     function startRename(name, label) {
       const input = document.createElement("input");
-      input.value = baseName(name);
+      input.value = fileStem(name);
       input.setAttribute("aria-label", "New name");
       label.replaceChildren(input);
       input.focus();
@@ -244,10 +328,16 @@
       async function commit() {
         if (done) return;
         done = true;
-        const nextFile = input.value.trim();
+        const typed = input.value.trim();
+        if (!typed) {
+          await load();
+          return;
+        }
         const dir = name.includes("/") ? name.slice(0, name.lastIndexOf("/") + 1) : "";
+        const ext = name.slice(name.lastIndexOf("."));
+        const nextFile = /\.(png|jpe?g)$/i.test(typed) ? typed : typed + ext;
         const next = dir + nextFile;
-        if (!nextFile || next === name) {
+        if (next === name) {
           await load();
           return;
         }
@@ -277,39 +367,130 @@
       input.addEventListener("blur", commit);
     }
 
+    function startFolderRename(folder, head) {
+      const slash = folder.lastIndexOf("/");
+      const parent = slash === -1 ? "" : folder.slice(0, slash + 1);
+      const leaf = folder.slice(slash + 1);
+
+      const input = document.createElement("input");
+      input.value = leaf;
+      input.setAttribute("aria-label", "New folder name");
+      head.replaceChildren(input);
+      input.focus();
+      input.select();
+
+      let done = false;
+      async function commit() {
+        if (done) return;
+        done = true;
+        const typed = input.value.trim();
+        if (!typed) {
+          await load();
+          return;
+        }
+        const next = parent + typed;
+        if (next === folder) {
+          await load();
+          return;
+        }
+        status.textContent = "Renaming folder…";
+        const response = await fetch("/rename-folder", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ from: folder, to: next }),
+        });
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          status.textContent = data.error || "Rename failed";
+          await load();
+          return;
+        }
+        status.textContent = "";
+        await load();
+      }
+
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") commit();
+        if (event.key === "Escape") {
+          done = true;
+          load();
+        }
+      });
+      input.addEventListener("blur", commit);
+    }
+
+    function renderCard(name, i) {
+      const card = document.createElement("div");
+      card.className = "card";
+
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "thumb";
+      const img = document.createElement("img");
+      img.src = src(name);
+      img.alt = name;
+      button.append(img);
+      button.addEventListener("click", () => show(i));
+
+      const label = document.createElement("p");
+      label.className = "name";
+
+      const title = document.createElement("span");
+      title.className = "label";
+      title.textContent = displayName(name);
+      title.title = name;
+
+      const rename = document.createElement("button");
+      rename.type = "button";
+      rename.className = "rename";
+      rename.title = "Rename " + displayName(name);
+      rename.setAttribute("aria-label", "Rename " + displayName(name));
+      rename.innerHTML = PENCIL;
+      rename.addEventListener("click", () => startRename(name, label));
+      label.append(title, rename);
+
+      card.append(button, label);
+      return card;
+    }
+
     async function load() {
       status.textContent = "";
       const response = await fetch("/list");
       const data = await response.json();
       images = data.images;
-      grid.replaceChildren();
+      sections.replaceChildren();
       empty.style.display = images.length ? "none" : "block";
 
-      images.forEach((name, i) => {
-        const card = document.createElement("div");
-        card.className = "card";
+      for (const [folder, photos] of grouped(images)) {
+        const section = document.createElement("section");
+        section.className = "section";
 
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "thumb";
-        const img = document.createElement("img");
-        img.src = src(name);
-        img.alt = name;
-        button.append(img);
-        button.addEventListener("click", () => show(i));
+        if (folder) {
+          const head = document.createElement("div");
+          head.className = "head";
 
-        const label = document.createElement("p");
-        label.className = "name";
-        const rename = document.createElement("button");
-        rename.type = "button";
-        rename.textContent = name;
-        rename.title = "Rename " + name;
-        rename.addEventListener("click", () => startRename(name, label));
-        label.append(rename);
+          const heading = document.createElement("h2");
+          heading.textContent = folderTitle(folder);
+          heading.title = folder + "/";
 
-        card.append(button, label);
-        grid.append(card);
-      });
+          const renameFolder = document.createElement("button");
+          renameFolder.type = "button";
+          renameFolder.className = "rename";
+          renameFolder.title = "Rename " + folderTitle(folder);
+          renameFolder.setAttribute("aria-label", "Rename folder " + folderTitle(folder));
+          renameFolder.innerHTML = PENCIL;
+          renameFolder.addEventListener("click", () => startFolderRename(folder, head));
+
+          head.append(heading, renameFolder);
+          section.append(head);
+        }
+
+        const grid = document.createElement("div");
+        grid.className = "grid";
+        for (const { name, i } of photos) grid.append(renderCard(name, i));
+        section.append(grid);
+        sections.append(section);
+      }
     }
 
     async function upload(files, pathOf) {
@@ -347,6 +528,7 @@
     });
 
     document.querySelector("#close").addEventListener("click", close);
+    document.querySelector("#random").addEventListener("click", randomPhoto);
     document.querySelector("#prev").addEventListener("click", () => show(index - 1));
     document.querySelector("#next").addEventListener("click", () => show(index + 1));
 

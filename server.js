@@ -139,6 +139,50 @@ app.post("/rename", async (request, reply) => {
   return { name: to };
 });
 
+app.post("/rename-folder", async (request, reply) => {
+  const body = request.body ?? {};
+  const from = safeRel(body.from);
+  const to = safeRel(body.to);
+
+  if (!from || !to) {
+    return reply.code(400).send({ error: "Both paths are required" });
+  }
+
+  if (isImageName(from) || isImageName(to)) {
+    return reply.code(400).send({ error: "Folder names cannot end in .png, .jpg, or .jpeg" });
+  }
+
+  if (to === from) {
+    return { name: to };
+  }
+
+  if (to.startsWith(from + "/")) {
+    return reply.code(400).send({ error: "Cannot move a folder into itself" });
+  }
+
+  const source = insideImages(from);
+  const dest = insideImages(to);
+  if (!source || !dest) {
+    return reply.code(400).send({ error: "Invalid path" });
+  }
+
+  try {
+    const info = await stat(source);
+    if (!info.isDirectory()) throw new Error("not a folder");
+  } catch {
+    return reply.code(404).send({ error: "Folder not found" });
+  }
+
+  try {
+    await mkdir(path.dirname(dest), { recursive: true });
+    await rename(source, dest);
+  } catch (error) {
+    return reply.code(409).send({ error: "Rename failed: " + error.code });
+  }
+
+  return { name: to };
+});
+
 app.get("/list", async () => {
   const images = (await walk(IMAGES_DIR)).sort();
   return { images };
